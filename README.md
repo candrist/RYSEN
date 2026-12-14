@@ -10,7 +10,15 @@ Docker is the recommended install path:
 curl https://raw.githubusercontent.com/ShaYmez/RYSEN/refs/heads/master/docker-configs/docker-compose_install.sh | bash
 ```
 
-Must be run as **root** on Debian 10+, Pi OS, or recent Ubuntu. See [doc/install.md](doc/install.md) for manual steps, full stack (monitor + MariaDB), and upgrades.
+Must be run as **root** on Debian 10+, Pi OS, or recent Ubuntu. See [doc/install.md](doc/install.md) for manual steps, full stack (dashboard + MariaDB), and upgrades.
+
+For a fresh **full-stack** installation (RYSEN, MariaDB, monitor, IPSC and hotspot selfcare proxies, PHP dashboard and Nginx Proxy Manager):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ShaYmez/RYSEN/refs/heads/master/docker-configs/docker-compose_full_install.sh | bash
+```
+
+This also installs to `/etc/rysen/docker-compose.yml`, generates aligned database credentials, initializes database tables, and refuses to overwrite an existing installation. Configure your dashboard domain and HTTPS in Nginx Proxy Manager after installation; its admin port 81 is localhost-only. See [full-stack installation](doc/install.md#full-stack-test--production-vm-with-dashboard--mariadb) for setup and existing-installation upgrade instructions.
 
 ## What RYSEN does
 

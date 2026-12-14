@@ -16,7 +16,9 @@ Hotspot proxy poll **excludes** repeater rows (`mode <= 0`).
 
 Template: [docker-compose-stack.yml](../docker-configs/docker-compose-stack.yml)
 
-Services: `rysen` + `ipsc-proxy` + `proxy` (selfcare) + `mariadb` + `monitor`
+Services: `rysen` + `ipsc-proxy` + `proxy` (selfcare) + `mariadb` + `monitor` + `dashboard` (PHP/Apache) + `npm` (Nginx Proxy Manager).
+
+The dashboard and selfcare website are served through NPM on HTTPS port **443** after domain/certificate setup. Browser WebSocket traffic uses `/wss/`, proxied internally to `monitor:9000`. See [dashboard setup](install.md#configure-the-dashboard-domain) and [existing-installation upgrades](install.md#add-the-dashboard-to-an-existing-installation).
 
 Satellite images:
 - `shaymez/rysen-sp-selfcare:latest` — hotspot proxy with MariaDB

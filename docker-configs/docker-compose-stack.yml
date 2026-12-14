@@ -1,5 +1,5 @@
 ###############################################################################
-# RYSEN v1.6.6 — production stack (rysen + mariadb + monitor + satellite proxies)
+# RYSEN v1.6.6 — production stack with PHP dashboard and Nginx Proxy Manager
 #
 # Host config (unchanged by this file — mount only):
 #   /etc/rysen/rysen.cfg, ipsc-proxy.cfg, hytera-proxy.cfg, proxy.cfg, rules.py, json/, mysql/
@@ -8,6 +8,8 @@
 #   systemx      172.16.238.10  shaymez/rysen:latest
 #   mariadb      172.16.238.11
 #   monitor      172.16.238.12  shaymez/rysen-monitor:latest
+#   dashboard    172.16.238.13  PHP/Apache (build ./dashboard)
+#   npm          172.16.238.14  Nginx Proxy Manager (SQLite)
 #   proxy        172.16.238.20  shaymez/rysen-sp-selfcare:latest
 #   ipsc-proxy   172.16.238.30  shaymez/rysen-sp-ipsc:latest
 #   hytera-proxy 172.16.238.31  shaymez/rysen-sp-hyt:latest (profile builds local)
@@ -15,7 +17,7 @@
 # Deploy on an existing VM (does not touch rysen.cfg / proxy.cfg / mysql/):
 #   curl -fsSL .../docker-compose-stack.yml -o /etc/rysen/docker-compose.yml
 #   Set CHANGE_ME_* DB placeholders — see doc/install.md "Selfcare database credentials"
-#   cd /etc/rysen && docker compose pull && docker compose up -d && conntrack -F
+#   Install dashboard build files and configure NPM — see doc/install.md
 ###############################################################################
 
 services:
@@ -134,6 +136,66 @@ services:
       app_net:
         ipv4_address: 172.16.238.20
     read_only: true
+
+  dashboard:
+    build:
+      context: ./dashboard
+    image: rysen-dashboard:1.6.6
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: /etc/rysen/fdmr-mon.cfg
+        target: /etc/rysen/fdmr-mon.cfg
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /etc/rysen/rysen.cfg
+        target: /etc/rysen/rysen.cfg
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /etc/rysen/dashboard/sessions
+        target: /var/lib/php/sessions
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /var/log/rysen-dashboard
+        target: /var/log/rysen
+        bind:
+          create_host_path: false
+    depends_on:
+      - mariadb
+      - monitor
+    networks:
+      app_net:
+        ipv4_address: 172.16.238.13
+
+  npm:
+    image: jc21/nginx-proxy-manager:2.17.1
+    restart: unless-stopped
+    ports:
+      - "80:80/tcp"
+      - "443:443/tcp"
+      - "127.0.0.1:81:81/tcp"
+    volumes:
+      - type: bind
+        source: /etc/rysen/npm/data
+        target: /data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /etc/rysen/npm/letsencrypt
+        target: /etc/letsencrypt
+        bind:
+          create_host_path: false
+    depends_on:
+      dashboard:
+        condition: service_healthy
+    networks:
+      app_net:
+        ipv4_address: 172.16.238.14
 
 networks:
   app_net:

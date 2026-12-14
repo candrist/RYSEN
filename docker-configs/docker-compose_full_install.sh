@@ -32,7 +32,7 @@ fi
 for path in /etc/rysen/rysen.cfg /etc/rysen/rules.py /etc/rysen/ipsc-proxy.cfg \
     /etc/rysen/proxy.cfg /etc/rysen/fdmr-mon.cfg /etc/rysen/mysql \
     /etc/rysen/docker-compose.yml /etc/rysen/docker-compose.yaml \
-    /etc/rysen/compose.yml /etc/rysen/compose.yaml; do
+    /etc/rysen/compose.yml /etc/rysen/compose.yaml /etc/rysen/dashboard /etc/rysen/npm; do
     if [[ -e "$path" || -L "$path" ]]; then
         echo "Existing installation found at $path; refusing to overwrite it."
         echo "For upgrades, follow doc/install.md instead."
@@ -84,7 +84,8 @@ systemctl restart docker
 
 echo "Create configuration and log directories..."
 mkdir -p /etc/rysen/acme.sh /etc/rysen/certs /etc/rysen/json /etc/rysen/mysql
-mkdir -p /var/log/rysen /var/log/rysen-monitor
+mkdir -p /etc/rysen/dashboard /etc/rysen/dashboard/sessions /etc/rysen/npm/data /etc/rysen/npm/letsencrypt
+mkdir -p /var/log/rysen /var/log/rysen-monitor /var/log/rysen-dashboard
 touch /var/log/rysen/rysen.log /var/log/rysen-monitor/fdmr-mon.log
 
 echo "Download RYSEN, proxy and monitor configurations..."
@@ -94,6 +95,11 @@ curl -fsSL "${RYSEN_REPO_BASE}/docker-configs/config/ipsc-proxy-SAMPLE.cfg" -o /
 curl -fsSL "${RYSEN_REPO_BASE}/docker-configs/config/proxy-SAMPLE.cfg" -o /etc/rysen/proxy.cfg
 curl -fsSL "${MONITOR_REPO_BASE}/fdmr-mon_SAMPLE.cfg" -o /etc/rysen/fdmr-mon.cfg
 curl -fsSL "${RYSEN_REPO_BASE}/docker-configs/docker-compose-stack.yml" -o /etc/rysen/docker-compose.yml
+
+echo "Download dashboard build files..."
+for file in Dockerfile apache.conf php.ini .dockerignore; do
+    curl -fsSL "${RYSEN_REPO_BASE}/docker-configs/dashboard/${file}" -o "/etc/rysen/dashboard/${file}"
+done
 
 echo "Generate and align selfcare database credentials..."
 DB_ROOT_PASSWORD=$(openssl rand -hex 24)
@@ -139,9 +145,18 @@ curl -fsSL https://api.freestar.network/v1/talkgroup_ids.json -o /etc/rysen/json
 chmod 755 /etc/rysen
 chmod -R 750 /etc/rysen/acme.sh /etc/rysen/certs /etc/rysen/json /etc/rysen/mysql
 chmod 640 /etc/rysen/*.cfg /etc/rysen/rules.py /etc/rysen/docker-compose.yml
+chmod 750 /etc/rysen/dashboard
+chmod 640 /etc/rysen/dashboard/Dockerfile /etc/rysen/dashboard/apache.conf /etc/rysen/dashboard/php.ini /etc/rysen/dashboard/.dockerignore
 chown -R 54000:54000 /etc/rysen
 chmod -R 755 /var/log/rysen /var/log/rysen-monitor
 chown -R 54000:54000 /var/log/rysen /var/log/rysen-monitor
+
+echo "Set dashboard and NPM storage permissions..."
+install -d -o 33 -g 33 -m 700 /etc/rysen/dashboard/sessions
+install -d -o 33 -g 33 -m 750 /var/log/rysen-dashboard
+chown -R root:root /etc/rysen/npm
+chmod 750 /etc/rysen/npm
+chmod 700 /etc/rysen/npm/data /etc/rysen/npm/letsencrypt
 
 echo "Tune network stack..."
 cat <<'EOF' > /etc/sysctl.d/99-rysen.conf
@@ -157,7 +172,9 @@ sysctl --system
 cd /etc/rysen
 docker compose -f docker-compose.yml config --quiet
 echo "Pull full-stack images..."
-docker compose -f docker-compose.yml pull rysen ipsc-proxy proxy mariadb monitor
+docker compose -f docker-compose.yml pull rysen ipsc-proxy proxy mariadb monitor npm
+echo "Build PHP dashboard..."
+docker compose -f docker-compose.yml build dashboard
 echo "Initialize MariaDB..."
 docker compose -f docker-compose.yml up -d mariadb
 DB_READY=false
@@ -176,15 +193,26 @@ if [[ "$DB_READY" != true ]]; then
     exit 1
 fi
 
-echo "Start RYSEN, monitor and both proxies..."
-docker compose -f docker-compose.yml up -d --wait --wait-timeout 120 rysen ipsc-proxy proxy mariadb monitor
+echo "Initialize selfcare and monitor database tables..."
+docker compose -f docker-compose.yml run --rm --no-deps -T --entrypoint python monitor mon_db.py --create
+# The monitor schema command logs SQL errors without returning a failing status.
+if ! docker compose -f docker-compose.yml exec -T mariadb sh -c \
+    'mariadb --host=127.0.0.1 --port=3306 --user="$MYSQL_USER" --password="$MYSQL_PASSWORD" --database="$MYSQL_DATABASE" --execute="SELECT int_id, dmr_id, callsign, host, options, opt_rcvd, mode, logged_in, modified, psswd, last_seen FROM Clients LIMIT 0"'; then
+    echo "Selfcare schema initialization failed; not starting RYSEN or proxies." >&2
+    exit 1
+fi
+
+echo "Start RYSEN, monitor, proxies, dashboard and Nginx Proxy Manager..."
+docker compose -f docker-compose.yml up -d --wait --wait-timeout 120 rysen ipsc-proxy proxy mariadb monitor dashboard npm
 docker compose -f docker-compose.yml ps
 
 echo "Setup complete! Installed compose file: /etc/rysen/docker-compose.yml"
 echo "Selfcare is enabled; generated database credentials are stored in the configuration files."
-echo "Monitor reporting/WebSocket endpoint: TCP 9000. See RYSEN-MONITOR docs for dashboard web hosting."
+echo "Dashboard HTTPS: configure your domain in Nginx Proxy Manager; see doc/install.md."
+echo "NPM admin: localhost TCP 81 (use an SSH tunnel). Public web ports: TCP 80 and 443."
+echo "Proxy your domain to dashboard:80 and /wss/ to monitor:9000 with WebSocket support."
 echo "Open inbound UDP 62031 for hotspots and UDP 56002 for IPSC on the host firewall."
 echo "CPS: Master UDP 56002, IPSC auth on, key must match AUTH_KEY in rysen.cfg [IPSC]."
 echo "Hytera is optional and requires a source checkout; see doc/hytera.md."
-echo "To update: cd /etc/rysen && docker compose -f docker-compose.yml pull && docker compose -f docker-compose.yml up -d"
+echo "To update: cd /etc/rysen && docker compose -f docker-compose.yml pull --ignore-buildable && docker compose -f docker-compose.yml build --pull dashboard && docker compose -f docker-compose.yml up -d"
 echo "Check out docs @ https://github.com/ShaYmez/RYSEN for extra functionality."

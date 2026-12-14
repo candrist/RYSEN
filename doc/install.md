@@ -100,9 +100,96 @@ Optional hotspot proxy (not required for IPSC):
 
 `docker compose down`
 
-## Full stack (test / production VM with monitor + MariaDB)
+## Full stack (test / production VM with dashboard + MariaDB)
 
-Template: [docker-compose-stack.yml](../docker-configs/docker-compose-stack.yml) — `rysen` + `ipsc-proxy` + `proxy` (selfcare) + `mariadb` + `monitor`. Copy to `/etc/rysen/docker-compose.yml` and **keep your existing** `rysen.cfg`, `ipsc-proxy.cfg`, `proxy.cfg`, MariaDB data under `/etc/rysen/mysql`, and monitor config.
+For a **fresh installation**, run as root:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ShaYmez/RYSEN/refs/heads/master/docker-configs/docker-compose_full_install.sh | bash
+```
+
+The [full-stack installer](../docker-configs/docker-compose_full_install.sh) installs Docker and starts `rysen`, `ipsc-proxy`, the hotspot selfcare `proxy`, `mariadb`, `monitor`, the PHP/Apache `dashboard`, and Nginx Proxy Manager (`npm`). It downloads the stack template as **`/etc/rysen/docker-compose.yml`** and dashboard build files into **`/etc/rysen/dashboard`**, prepares monitor configuration and shared alias files, generates database passwords, enables selfcare, and aligns credentials across all services. It builds the dashboard image, waits for MariaDB initialization, runs the monitor's schema creation command, and verifies the `Clients` table before starting the remaining services. Configuration files containing credentials are not world-readable.
+
+The installer refuses to overwrite an existing configuration, compose file, or MariaDB data directory. Use the manual upgrade steps below for an existing installation. It configures and restarts the host Docker daemon, just like the minimal installer. Hytera remains optional and requires a source checkout.
+
+Allow inbound TCP **80/443** for the dashboard and certificate issuance, plus UDP **62031** for hotspots and **56002** for IPSC as needed. Ports 80/443 must not already be occupied by another web server. TCP **9000** remains the monitor WebSocket endpoint, not the dashboard website; the new dashboard connects through NPM at `/wss/`. Keep MariaDB TCP **8306** restricted to trusted hosts. NPM's admin port **81** is bound only to `127.0.0.1`.
+
+Template: [docker-compose-stack.yml](../docker-configs/docker-compose-stack.yml). When upgrading, **keep your existing** compose credentials, `rysen.cfg`, `ipsc-proxy.cfg`, `proxy.cfg`, MariaDB data under `/etc/rysen/mysql`, and monitor config; do not replace a working compose file with unresolved `CHANGE_ME_*` placeholders.
+
+### Configure the dashboard domain
+
+The installer starts both web containers, but the domain and certificate must be configured in NPM:
+
+1. Point your domain's DNS record at the VPS. Configure an AAAA record only if IPv6 also reaches this server.
+2. Open an SSH tunnel from your computer:
+
+   ```bash
+   ssh -L 8181:127.0.0.1:81 root@YOUR_SERVER
+   ```
+
+3. Open `http://localhost:8181` and complete NPM's initial administrator setup.
+4. Add a **Proxy Host** for your domain: scheme **http**, forwarding hostname **dashboard**, port **80**. Enable **Websockets Support**. Do not enable **Cache Assets** for the selfcare website.
+5. Add a **Custom Location** `/wss/`: scheme **http**, forwarding hostname **monitor**, port **9000**. In that location's advanced configuration, set:
+
+   ```nginx
+   proxy_read_timeout 3600s;
+   ```
+
+   Keep Websockets Support enabled on the Proxy Host; NPM also applies it to custom locations.
+6. On the **SSL** tab, request a Let's Encrypt certificate and enable **Force SSL**. Visit `https://YOUR_DOMAIN/` and confirm the dashboard shows live data and selfcare login works.
+
+The PHP image reads `/etc/rysen/fdmr-mon.cfg` using its existing `[SELF SERVICE]` credentials and reaches **`mariadb:3306`** on the compose network. Apache's `www-data` account belongs to group **54000**, allowing it to read the installer's group-readable configuration files without making passwords public. Only the two required configuration files are bind-mounted read-only; the database files are not exposed to the web container.
+
+NPM stores its own settings in SQLite, not the selfcare database. Host bind mounts persist its settings under `/etc/rysen/npm/data`, certificates under `/etc/rysen/npm/letsencrypt`, PHP sessions under `/etc/rysen/dashboard/sessions`, and dashboard security logs under `/var/log/rysen-dashboard`. Back up these directories when upgrading. Session and log directories are owned by PHP's `www-data` user (UID/GID **33**); NPM storage starts root-owned with mode **700**. Missing storage directories fail explicitly rather than being silently created with incorrect permissions.
+
+The [dashboard image](../docker-configs/dashboard/Dockerfile) packages RYSEN-MONITOR revision [`5c4832d0f15bafb8b8608b848622c8052b702339`](https://github.com/ShaYmez/RYSEN-MONITOR/tree/5c4832d0f15bafb8b8608b848622c8052b702339), verifies the source archive checksum, and changes only the browser WebSocket URL from direct `:9000` access to same-origin `/wss/`. Source remains PHP/JavaScript inside the image, with upstream licensing notices under `/usr/local/share/doc/rysen-dashboard`. A dashboard source upgrade requires updating the revision and checksum in the Dockerfile and rebuilding; pulling the monitor image alone does not update the website. Build context is `dashboard`; its `.dockerignore` allows only the build files, excluding session data, logs and credentials.
+
+### Add the dashboard to an existing installation
+
+Do not rerun the fresh-install script. As root:
+
+```bash
+cd /etc/rysen
+cp -p docker-compose.yml docker-compose.yml.before-dashboard
+install -d -m 750 /etc/rysen/dashboard
+install -d -o 33 -g 33 -m 700 /etc/rysen/dashboard/sessions
+install -d -o 33 -g 33 -m 750 /var/log/rysen-dashboard
+install -d -m 750 /etc/rysen/npm
+install -d -m 700 /etc/rysen/npm/data /etc/rysen/npm/letsencrypt
+for file in Dockerfile apache.conf php.ini .dockerignore; do
+  curl -fsSL "https://raw.githubusercontent.com/ShaYmez/RYSEN/refs/heads/master/docker-configs/dashboard/${file}" \
+    -o "/etc/rysen/dashboard/${file}"
+done
+```
+
+Merge the template's **`dashboard` and `npm` service blocks** into your existing compose file. Preserve all existing services, credentials and networks; the new services use `app_net` addresses `172.16.238.13` and `172.16.238.14`, which must be free. No new top-level named volumes are required. The directory-creation commands above are for first-time dashboard/NPM setup; if these directories already contain data, preserve their existing ownership and back them up before changing anything.
+
+In `/etc/rysen/fdmr-mon.cfg`, check `[SELF SERVICE]` has `DB_SERVER = mariadb` and `DB_PORT = 3306`; leave the working database user, password and name unchanged. Make the two mounted configuration files readable by the dashboard group, then validate and start:
+
+```bash
+chgrp 54000 /etc/rysen/fdmr-mon.cfg /etc/rysen/rysen.cfg
+chmod 640 /etc/rysen/fdmr-mon.cfg /etc/rysen/rysen.cfg
+docker compose -f docker-compose.yml config --quiet &&
+  docker compose -f docker-compose.yml pull npm &&
+  docker compose -f docker-compose.yml build dashboard &&
+  docker compose -f docker-compose.yml up -d --wait --wait-timeout 120 dashboard npm
+```
+
+Then configure your domain in NPM as above. The dashboard has no published host port of its own; the public website is served by NPM on **443**. For optional FreeSTAR API integration, also bind-mount an existing `/etc/rysen/systemx-network.ini` read-only at the same path in `dashboard`; keep server-held credentials outside the document root.
+
+### Repair a missing selfcare schema
+
+If an older installer created the `selfcare` database but logs report `Table 'selfcare.Clients' doesn't exist`, initialize the tables using the installed monitor image:
+
+```bash
+cd /etc/rysen
+docker compose -f docker-compose.yml run --rm --no-deps -T --entrypoint python monitor mon_db.py --create
+docker compose -f docker-compose.yml exec -T mariadb sh -c \
+  'mariadb --host=127.0.0.1 --port=3306 --user="$MYSQL_USER" --password="$MYSQL_PASSWORD" --database="$MYSQL_DATABASE" --execute="SELECT int_id, dmr_id, callsign, host, options, opt_rcvd, mode, logged_in, modified, psswd, last_seen FROM Clients LIMIT 0"' &&
+  docker compose -f docker-compose.yml restart rysen proxy monitor
+```
+
+Only restart after the table check succeeds; the monitor schema command can log SQL errors without a failing exit status. It uses `CREATE TABLE IF NOT EXISTS`, preserving existing tables and data. Do not delete `/etc/rysen/mysql` or rerun the fresh-install script.
 
 Satellite images (pulled, not built locally):
 
@@ -111,7 +198,7 @@ Satellite images (pulled, not built locally):
 
 ## Selfcare database credentials (full stack)
 
-The production stack template ([docker-compose-stack.yml](../docker-configs/docker-compose-stack.yml)) ships with **`CHANGE_ME_*` placeholders** for MariaDB. You must set these manually to match your deployment. There is no automatic sync from `rysen.cfg` — keep the values aligned yourself when you install or change passwords.
+The production stack template ([docker-compose-stack.yml](../docker-configs/docker-compose-stack.yml)) ships with **`CHANGE_ME_*` placeholders** for MariaDB. The full-stack installer replaces these and aligns credentials during a fresh install. When using the template manually or changing passwords later, you must keep the values aligned yourself; there is no ongoing automatic sync from `rysen.cfg`.
 
 ### Where credentials live
 
@@ -119,6 +206,7 @@ The production stack template ([docker-compose-stack.yml](../docker-configs/dock
 |------|---------|---------------|
 | `/etc/rysen/rysen.cfg` `[SELF SERVICE]` | **rysen** (IPSC repeater selfcare) | `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASS`, `DB_NAME`, `ENABLED` |
 | `/etc/rysen/proxy.cfg` `[SELF SERVICE]` | **proxy** (hotspot selfcare) | `server`, `port`, `username`, `password`, `db_name`, `use_selfservice` |
+| `/etc/rysen/fdmr-mon.cfg` `[SELF SERVICE]` | **monitor** | `DB_SERVER`, `DB_PORT`, `DB_USERNAME`, `DB_PASSWORD`, `DB_NAME` |
 | `/etc/rysen/docker-compose.yml` | **mariadb** + **proxy** containers | `MYSQL_*` and `DB_*` environment variables |
 
 On the compose network, `DB_HOST` / `server` should be **`mariadb`** (the compose service name), not `127.0.0.1`.
